@@ -1,4 +1,4 @@
-# 老顽童聊天室 · An AI App to Chat with Deceased Loved Ones
+# 亲人聊天室 · An AI App to Chat with Deceased Loved Ones
 
 一个单文件网页应用，用来和已故的亲人"接着聊聊天"。
 A single-file web app for chatting with deceased loved ones — voice, memories, and a familiar presence.
