@@ -55,6 +55,16 @@ button{background:none;border:0;cursor:pointer}
   will-change:transform,filter;
   user-select:none;-webkit-user-drag:none;
 }
+.portrait canvas.live{
+  position:absolute;inset:0;width:100%;height:100%;
+  object-fit:cover;object-position:50% 8%;
+  transform:translate3d(0,0,0) scale(1.035);
+  filter:saturate(.92) contrast(1.04) brightness(.92);
+  will-change:transform;pointer-events:none;
+  display:none;transform-origin:50% 56%;
+}
+.portrait.live canvas.live{display:block}
+.portrait.live img{display:none}
 .sheen{
   position:absolute;inset:-20%;
   background:radial-gradient(38% 34% at 62% 22%, rgba(255,196,124,.30), transparent 70%);
@@ -429,6 +439,7 @@ body.voice-on #btnVoice{background:rgba(224,167,101,.16);color:var(--gold);box-s
   <section data-page-node-id="Hx4S8kB7LLHEf6nCjjNtnQ" class="stage" id="stage">
     <div data-page-node-id="ShhAWVkp1Vj7VujML0foao" class="portrait" id="portrait">
       <img data-page-node-id="WzJiZwBKcXEH5nkdyX7h1M" alt="爷爷" id="portraitImg">
+      <canvas id="portraitLive" class="live" width="600" height="750" aria-hidden="true"></canvas>
       <div data-page-node-id="KfDFWCQDS5wA5UT29OLhpF" class="sheen"></div>
     </div>
     <div data-page-node-id="aHomMVSw4vDW2RvMaOMbg7" class="grain"></div>
@@ -1784,6 +1795,7 @@ function ttsSpeakSystem(item, myGen, onFail){
     FACE.setSynth(true);
     if (V.on) setVState('speaking', '他在说…');
     setSpeaking(Math.max(1100, item.text.length * (zh ? 190 : 90)));
+    markSpeech(item.text, 'synth');
     // 兜底：有些设备不触发 onend
     durTimer = setTimeout(advance, Math.max(6000, item.text.length * (zh ? 420 : 190)));
   };
@@ -1870,6 +1882,7 @@ function ttsPlayRemote(item, myGen, url, onFail, tag){
     FACE.setSynth(true);
     if (V.on) setVState('speaking', '他在说…');
     setSpeaking(Math.max(1200, item.text.length * 95));
+    markSpeech(item.text, 'audio');
   };
   a.onended = advance;
   a.onerror = fail;
@@ -2060,6 +2073,7 @@ function ttsPlayAudio(item, myGen){
     FACE.setActive(item.target || null);
     if (V.on) setVState('speaking', '他在说…');
     setSpeaking(Math.max(1500, item.text.length * 90));
+    markSpeech(item.text, 'audio');
   };
   a.onended = advance;
   a.onerror = fallback;
@@ -2915,6 +2929,7 @@ function applyAvatar(sq, bg){
   S.avatarBg = bg || '';
   FACE.setAvatar(S.avatar || '');
   el.portraitImg.src = currentPortrait();
+  refreshLivePortrait();
   const p = $('#avaPrev');
   if (p) p.src = S.avatar || AVATAR_SQ;
 }
@@ -3147,7 +3162,7 @@ const FACE = (() => {
     'uniform float uBlink;',
     'uniform float uTalk;',
     'void main(){',
-    '  float mx = 0.552; float my = 0.645;',
+    '  float mx = 0.50; float my = 0.622;',
     '  vec2 uv = vUv;',
     // 嘴巴：上下唇轻微向外推开；颜色全部来自原图局部，不做整体调色
     '  float dx = uv.x - mx; float dy = uv.y - my;',
@@ -3159,7 +3174,7 @@ const FACE = (() => {
     '  float corner = exp(-pow((abs(dx)-0.072)/0.045, 2.0) - pow(dy/0.032, 2.0));',
     '  uv.x += 0.0;', // 嘴角保持不动
     // 说话时眉毛轻微上抬
-    '  float brow = exp(-pow((uv.x-0.55)/0.26, 2.0) - pow((uv.y-0.40)/0.045, 2.0));',
+    '  float brow = exp(-pow((uv.x-0.48)/0.26, 2.0) - pow((uv.y-0.365)/0.045, 2.0));',
     '  uv.y += brow * uTalk * 0.008;',
     '  vec3 col = texture2D(uTex, uv).rgb;',
     // 张开时只在唇缝里露出一点原图唇沟本身的深色，像口腔阴影，不偏色、不发白
@@ -3168,8 +3183,8 @@ const FACE = (() => {
     '  float gap = exp(-pow(dy/gapH, 2.0)) * exp(-pow(dx/0.058, 2.0));',
     '  col = mix(col, col, 0.0);', // 不做唇色覆盖
     // 眨眼：用原图眼皮区域的颜色代替纯色覆盖
-    '  float e1 = smoothstep(0.060, 0.022, abs(vUv.x-0.435)) * smoothstep(0.017, 0.002, abs(vUv.y-0.478));',
-    '  float e2 = smoothstep(0.060, 0.022, abs(vUv.x-0.668)) * smoothstep(0.017, 0.002, abs(vUv.y-0.488));',
+    '  float e1 = smoothstep(0.060, 0.022, abs(vUv.x-0.380)) * smoothstep(0.017, 0.002, abs(vUv.y-0.420));',
+    '  float e2 = smoothstep(0.060, 0.022, abs(vUv.x-0.572)) * smoothstep(0.017, 0.002, abs(vUv.y-0.420));',
     '  col = mix(col, col * vec3(0.90,0.85,0.82), (e1+e2) * uBlink * 0.5);',
     '  gl_FragColor = vec4(col, 1.0);',
     '}'
@@ -3364,6 +3379,334 @@ function makeFaceAva(){
 /* =========================================================
    初始化
    ========================================================= */
+/* =========================================================
+   数字人分身 —— 头像实时口型 / 表情 / 姿态驱动
+   ========================================================= */
+const LIVE_SPEECH = { text:'', start:0, mode:'', seq:0 };
+function markSpeech(text, mode){
+  LIVE_SPEECH.text = String(text || '');
+  LIVE_SPEECH.start = performance.now();
+  LIVE_SPEECH.mode = mode || 'audio';
+  LIVE_SPEECH.seq++;
+}
+
+const LIVE = (() => {
+  const W = 600, H = 750;
+  const cvs = document.getElementById('portraitLive');
+  const box = cvs ? cvs.parentElement : null;
+  let gl = null, prog = null, tex = null, uni = {}, vbo = null, ibo = null;
+  let ready = false, failed = false, enabled = false, inited = false, raf = 0;
+  let last = 0, started = false;
+
+  const st = { open: 0, wide: 0, smile: 0.14, brow: 0, blink: 0 };
+  let energy = 0, speakingSm = 0;
+  let nextBlink = performance.now() + 1800 + Math.random() * 2600, blinkAt = -1, blinkDur = 150;
+  let ptx = 0, pty = 0, ptxSm = 0, ptySm = 0;
+  let tlSeq = -1, tlText = '', tlMode = '', tlForDur = -1, tlArr = [], tlTotal = 0, tlCur = 0;
+  let dbg = null;
+
+  const NX = 92, NY = 112;
+
+  const VS = [
+    'precision mediump float;',
+    'attribute vec2 aPos;',
+    'uniform float uOpen; uniform float uWide; uniform float uSmile; uniform float uBrow; uniform float uBlink;',
+    'varying vec2 vUv;',
+    'float G(vec2 p, vec2 c, vec2 r){ vec2 d=(p-c)/r; return exp(-dot(d,d)); }',
+    'void main(){',
+    '  vUv = aPos;',
+    '  vec2 p = aPos * vec2(600.0, 750.0);',
+    '  vec2 d = vec2(0.0);',
+    // 下颌带动：嘴巴以下、下巴一带随开口向下，脖子以下衰减
+    '  float mx = smoothstep(136.0, 176.0, p.x) * (1.0 - smoothstep(440.0, 480.0, p.x));',
+    '  float jaw = mx * smoothstep(432.0, 456.0, p.y) * (1.0 - smoothstep(552.0, 592.0, p.y));',
+    '  d.y += uOpen * (jaw * 4.2 + G(p, vec2(300.0, 482.0), vec2(60.0, 18.0)) * 9.5 + G(p, vec2(300.0, 516.0), vec2(78.0, 36.0)) * 3.2);',
+    // 上唇微抬
+    '  d.y -= uOpen * G(p, vec2(300.0, 450.0), vec2(54.0, 12.0)) * 1.8;',
+    // 嘴角
+    '  float cL = G(p, vec2(240.0, 458.0), vec2(17.0, 14.0));',
+    '  float cR = G(p, vec2(379.0, 455.0), vec2(17.0, 14.0));',
+    '  d.y += uOpen * (cL + cR) * 2.0;',
+    // 口型宽/圆
+    '  d.x += uWide * (cR - cL) * 5.5;',
+    '  d.y -= uWide * (cL + cR) * 1.4;',
+    // 笑意：嘴角上扬外展、两颊上提、下眼睑微眯
+    '  d.x += uSmile * (cR - cL) * 4.2;',
+    '  d.y -= uSmile * (cL + cR) * 2.2;',
+    '  d.y -= uSmile * (G(p, vec2(204.0, 402.0), vec2(42.0, 34.0)) + G(p, vec2(398.0, 398.0), vec2(42.0, 34.0))) * 3.0;',
+    '  d.y -= uSmile * (G(p, vec2(228.0, 328.0), vec2(26.0, 7.0)) + G(p, vec2(343.0, 329.0), vec2(26.0, 7.0))) * 1.2;',
+    // 眉毛抬起
+    '  d.y -= uBrow * (G(p, vec2(216.0, 276.0), vec2(46.0, 17.0)) + G(p, vec2(358.0, 272.0), vec2(46.0, 17.0))) * 4.6;',
+    // 眨眼：上眼睑皮肤向下覆盖
+    '  d.y += uBlink * (G(p, vec2(228.0, 305.0), vec2(32.0, 18.0)) + G(p, vec2(343.0, 306.0), vec2(32.0, 18.0))) * 18.0;',
+    '  vec2 q = p + d;',
+    '  gl_Position = vec4(q.x / 600.0 * 2.0 - 1.0, 1.0 - q.y / 750.0 * 2.0, 0.0, 1.0);',
+    '}'
+  ].join('\n');
+
+  const FS = [
+    'precision mediump float;',
+    'varying vec2 vUv;',
+    'uniform sampler2D uTex;',
+    'uniform float uOpen;',
+    'void main(){',
+    '  vec2 p = vUv * vec2(600.0, 750.0);',
+    '  vec3 col = texture2D(uTex, vUv).rgb;',
+    '  float op = clamp(uOpen * 1.15, 0.0, 1.0);',
+    '  float k = smoothstep(0.03, 0.30, op);',
+    '  vec2 q = vec2((p.x - 300.0) / 63.0, (p.y - 469.0) / 11.5);',
+    '  float r = length(q);',
+    '  float band = smoothstep(1.06, 0.60, r);',
+    '  float m = band * k;',
+    '  float t = clamp((p.y - 457.5) / 23.0, 0.0, 1.0);',
+    '  float ax = abs(p.x - 300.0);',
+    '  // 口腔深处：上暗下深红，靠近下唇处逐渐转暗',
+    '  vec3 cav = mix(vec3(0.09, 0.028, 0.026), vec3(0.30, 0.095, 0.085), smoothstep(0.18, 0.55, t));',
+    '  cav = mix(cav, vec3(0.13, 0.04, 0.04), smoothstep(0.55, 1.0, t));',
+    '  // 上排牙齿：只露上半弧，两端收窄，带一点牙缝阴影',
+    '  float u = clamp(ax / 54.0, 0.0, 1.0);',
+    '  float tTop = 0.15 + 0.10 * u * u;',
+    '  float tBot = 0.50 - 0.20 * u * u;',
+    '  float teethMask = smoothstep(tTop - 0.07, tTop + 0.07, t) * (1.0 - smoothstep(tBot - 0.07, tBot + 0.07, t));',
+    '  teethMask *= smoothstep(1.0, 0.72, u);',
+    '  float gap = 0.91 + 0.09 * cos((p.x - 300.0) * 0.78) * cos((p.x - 300.0) * 0.21 + 0.6);',
+    '  float shade = mix(0.78, 1.0, smoothstep(0.16, 0.44, t));',
+    '  vec3 teethCol = vec3(0.955, 0.915, 0.85) * gap * shade;',
+    '  vec3 inner = mix(cav, teethCol, teethMask * 0.95);',
+    '  col = mix(col, inner, m * 0.96);',
+    '  gl_FragColor = vec4(col, 1.0);',
+    '}'
+  ].join('\n');
+
+  function boot(){
+    if (inited || failed) return;
+    inited = true;
+    try{
+      if (!cvs || !box || typeof AVATAR === 'undefined') throw new Error('no canvas');
+      gl = cvs.getContext('webgl', { alpha: false, antialias: true, premultipliedAlpha: false }) || cvs.getContext('experimental-webgl');
+      if (!gl) throw new Error('no webgl');
+      const sh = (type, src) => {
+        const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || 'shader');
+        return s;
+      };
+      prog = gl.createProgram();
+      gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS));
+      gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) || 'link');
+      gl.useProgram(prog);
+      ['uOpen','uWide','uSmile','uBrow','uBlink','uTex'].forEach(n => { uni[n] = gl.getUniformLocation(prog, n); });
+
+      // 网格
+      const cols = NX + 1, rows = NY + 1;
+      const pos = new Float32Array(cols * rows * 2);
+      for (let j = 0; j < rows; j++){
+        for (let i = 0; i < cols; i++){
+          const k = (j * cols + i) * 2;
+          pos[k] = i / NX; pos[k + 1] = j / NY;
+        }
+      }
+      vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+      const loc = gl.getAttribLocation(prog, 'aPos');
+      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      const idx = new Uint16Array(NX * NY * 6);
+      let n = 0;
+      for (let j = 0; j < NY; j++){
+        for (let i = 0; i < NX; i++){
+          const a = j * cols + i, b = a + 1, c = a + cols, d2 = c + 1;
+          idx[n++] = a; idx[n++] = c; idx[n++] = b;
+          idx[n++] = b; idx[n++] = c; idx[n++] = d2;
+        }
+      }
+      ibo = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+
+      tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const img = new Image();
+      img.onload = () => {
+        try{
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+          gl.uniform1i(uni.uTex, 0);
+          ready = true;
+          draw(0);
+          if (enabled && box) box.classList.add('live');
+        }catch(e){ failed = true; if (box) box.classList.remove('live'); }
+      };
+      img.onerror = () => { failed = true; if (box) box.classList.remove('live'); };
+      img.src = AVATAR;
+    }catch(e){ failed = true; if (box) box.classList.remove('live'); }
+  }
+
+  function draw(now){
+    if (!ready || !gl || !prog) return;
+    gl.viewport(0, 0, W, H);
+    gl.useProgram(prog);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.uniform1f(uni.uOpen, Math.max(0, Math.min(1, st.open)));
+    gl.uniform1f(uni.uWide, Math.max(-1, Math.min(1, st.wide)));
+    gl.uniform1f(uni.uSmile, Math.max(0, Math.min(1, st.smile)));
+    gl.uniform1f(uni.uBrow, Math.max(0, Math.min(1, st.brow)));
+    gl.uniform1f(uni.uBlink, Math.max(0, Math.min(1, st.blink)));
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.drawElements(gl.TRIANGLES, NX * NY * 6, gl.UNSIGNED_SHORT, 0);
+  }
+
+  // 把一句话拆成“音节时间线”：每个字对应一个快开慢合的口型脉冲
+  function buildTimeline(text, mode, totalMs){
+    const arr = [];
+    const chars = Array.from(String(text || ''));
+    const rnd = i => { const x = Math.sin((i + 1) * 12.9898 + (chars.length || 1) * 78.233) * 43758.5453; return x - Math.floor(x); };
+    let t = 0, idx = 0;
+    for (const ch of chars){
+      if (/[，,、；;：:]/.test(ch)){ t += 130 + rnd(idx) * 70; idx++; continue; }
+      if (/[。．\.！!？?…]/.test(ch)){ t += 250 + rnd(idx) * 90; idx++; continue; }
+      if (/\s/.test(ch)){ t += 35; continue; }
+      const isCJK = /[\u3400-\u9fff]/.test(ch);
+      const base = isCJK ? (mode === 'synth' ? 195 : 198) : 82;
+      const r1 = rnd(idx), r2 = rnd(idx + 7), r3 = rnd(idx + 13);
+      // 每个字一个略有差异的口型：开口大小 0.32~0.95，扁(宽)/圆(窄)随机
+      let open = 0.30 + 0.64 * Math.pow(r1, 1.15);
+      let wide = (r2 * 2 - 1) * 0.9;
+      const code = ch.codePointAt(0);
+      if (code % 11 === 0){ open = 0.24 + 0.12 * r1; wide = 0.55 + 0.35 * r2; }        // 扁音，像 i / e
+      if (code % 13 === 0){ open = 0.66 + 0.30 * r1; wide = -0.55 - 0.35 * r2; }      // 圆音，像 o / u
+      arr.push({ t0: t, t1: t + base * (0.84 + 0.26 * r3), open, wide });
+      t += base * (0.92 + 0.16 * r2);
+      idx++;
+    }
+    const est = Math.max(1, t);
+    const scale = (totalMs && totalMs > 500) ? (totalMs / est) : 1;
+    if (scale !== 1) arr.forEach(s => { s.t0 *= scale; s.t1 *= scale; });
+    return { arr, total: est * scale };
+  }
+
+  function getSpeech(){
+    const a = TTS.audio;
+    if (a && !a.paused && !a.ended && a.muted !== true && a.readyState >= 2){
+      const dur = (isFinite(a.duration) && a.duration > 0.3) ? a.duration * 1000 : 0;
+      return { on: true, elapsed: a.currentTime * 1000, total: dur };
+    }
+    try{
+      if (typeof speechSynthesis !== 'undefined' && speechSynthesis.speaking && !speechSynthesis.paused){
+        return { on: true, elapsed: performance.now() - LIVE_SPEECH.start, total: 0 };
+      }
+    }catch(e){}
+    return { on: false };
+  }
+
+  function tick(now){
+    raf = requestAnimationFrame(tick);
+    if (!ready || document.hidden || !enabled) return;
+    const dt = Math.max(0.001, Math.min(0.08, (now - last) / 1000)); last = now;
+    const tsec = now / 1000;
+
+    if (dbg){
+      st.open = dbg.open || 0; st.wide = dbg.wide || 0; st.smile = dbg.smile != null ? dbg.smile : 0.14;
+      st.brow = dbg.brow || 0; st.blink = dbg.blink || 0;
+      draw(now);
+      if (cvs && dbg.pose) cvs.style.transform = dbg.pose;
+      return;
+    }
+
+    const sp = getSpeech();
+    let tOpen = 0, tWide = 0, tBrow = 0;
+    if (sp.on){
+      const durKey = sp.total || 0;
+      const text = LIVE_SPEECH.text, mode = LIVE_SPEECH.mode;
+      if (tlSeq !== LIVE_SPEECH.seq || tlText !== text || tlMode !== mode || (durKey && Math.abs(tlForDur - durKey) > 45)){
+        const tl = buildTimeline(text, mode, durKey);
+        tlArr = tl.arr; tlTotal = tl.total; tlCur = 0;
+        tlSeq = LIVE_SPEECH.seq; tlText = text; tlMode = mode; tlForDur = durKey;
+      }
+      let el = sp.elapsed;
+      if (sp.total && el > sp.total) el = sp.total;
+      if (tlArr.length){
+        while (tlCur < tlArr.length && tlArr[tlCur].t1 < el) tlCur++;
+        // 如果音频从头重播（同一句反复触发），游标归零
+        if (tlCur >= tlArr.length && el < tlTotal * 0.5) tlCur = 0;
+        const s = tlArr[tlCur];
+        if (s && el >= s.t0 && el <= s.t1){
+          const k = (el - s.t0) / Math.max(1, s.t1 - s.t0);
+          const env = k < 0.3 ? Math.pow(k / 0.3, 0.65) : Math.pow(Math.max(0, 1 - (k - 0.3) / 0.7), 1.1);
+          tOpen = s.open * env * 0.96;
+          tWide = s.wide * env;
+          tBrow = env * 0.4;
+        }
+      }
+    }
+    const kUp = Math.min(1, dt * (tOpen > st.open ? 30 : 18));
+    st.open += (tOpen - st.open) * kUp;
+    if (st.open < 0.004) st.open = 0;
+    st.wide += (tWide - st.wide) * Math.min(1, dt * 15);
+    energy += (((sp.on && tOpen > 0.08) ? 1 : 0) - energy) * Math.min(1, dt * 6);
+
+    // 眨眼
+    if (blinkAt < 0 && now > nextBlink) blinkAt = now;
+    if (blinkAt >= 0){
+      const k = (now - blinkAt) / blinkDur;
+      st.blink = k < 1 ? Math.pow(Math.sin(Math.PI * k), 0.8) : 0;
+      if (k >= 1){ blinkAt = -1; nextBlink = now + 2200 + Math.random() * 3600; }
+    } else st.blink = 0;
+
+    // 表情：底色是和气微笑；说话时眉毛跟着语气起伏
+    const idleSmile = 0.13 + 0.035 * Math.sin(tsec * 0.55) + 0.025 * Math.sin(tsec * 0.23 + 1.1);
+    st.smile = Math.max(0, idleSmile + energy * 0.09 + st.open * 0.05);
+    st.brow = Math.max(0, 0.05 + 0.04 * Math.sin(tsec * 0.8) + tBrow * 0.55 + st.open * 0.12);
+
+    // 姿态：呼吸微动 + 说话点头 + 跟随鼠标
+    ptxSm += (ptx - ptxSm) * Math.min(1, dt * 3.2);
+    ptySm += (pty - ptySm) * Math.min(1, dt * 3.2);
+    const breath = Math.sin(tsec * 1.25);
+    const swayX = breath * 1.6 + ptxSm * 6.5 + energy * Math.sin(tsec * 4.7) * 1.8;
+    const nodY = Math.sin(tsec * 0.9 + 0.6) * 1.4 + ptySm * 4.5 + energy * (Math.abs(Math.sin(tsec * 5.3)) * 2.6) + st.open * 2.0;
+    const rot = Math.sin(tsec * 0.5) * 0.45 + ptxSm * 1.0 + energy * Math.sin(tsec * 3.9 + 0.4) * 0.7;
+    const sc = 1.035 + breath * 0.005 + energy * 0.010;
+    if (cvs) cvs.style.transform = 'translate3d(' + swayX.toFixed(2) + 'px,' + nodY.toFixed(2) + 'px,0) rotate(' + rot.toFixed(3) + 'deg) scale(' + sc.toFixed(4) + ')';
+
+    draw(now);
+  }
+
+  function start(){
+    if (started) return; started = true; last = performance.now();
+    raf = requestAnimationFrame(tick);
+  }
+
+  function setEnabled(on){
+    enabled = !!on;
+    if (enabled){ boot(); box && box.classList.toggle('live', !!(ready && !failed)); start(); }
+    else if (box) box.classList.remove('live');
+  }
+
+  // 鼠标 / 触摸轻微跟随，让头像有“看着你”的感觉
+  try{
+    window.addEventListener('pointermove', ev => {
+      if (!enabled) return;
+      const w = window.innerWidth || 1, h = window.innerHeight || 1;
+      ptx = Math.max(-1, Math.min(1, (ev.clientX / w - 0.5) * 2));
+      pty = Math.max(-1, Math.min(1, (ev.clientY / h - 0.5) * 2));
+    }, { passive: true });
+  }catch(e){}
+
+  return {
+    setEnabled,
+    refresh(){ setEnabled(!(S.avatar || S.avatarBg)); },
+    debug(o){ dbg = o || null; }
+  };
+})();
+
+function refreshLivePortrait(){
+  try{ if (typeof LIVE !== 'undefined' && LIVE) LIVE.refresh(); }catch(e){}
+}
+
 const INTRO = [
   { k:'en', text:"回来啦？最近怎么样，跟我说说。", zh:'' },
   { k:'en', text:"家里都挺好的，你在外头要照顾好自己。", zh:'' }
@@ -3372,6 +3715,7 @@ const INTRO = [
 function init(){
   FACE.setAvatar(S.avatar || '');
   el.portraitImg.src = currentPortrait();
+  refreshLivePortrait();
   syncSettingsUI();
   FACE.register(el.topAva);
   document.addEventListener('pointerdown', () => FACE.warm(), { passive:true });
