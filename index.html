@@ -3405,17 +3405,30 @@ const LIVE = (() => {
   let tlSeq = -1, tlText = '', tlMode = '', tlForDur = -1, tlArr = [], tlTotal = 0, tlCur = 0;
   let dbg = null;
 
+  // 五官定位：默认（内置爷爷画像）是标准坐标；换成自己的照片后，由在线人脸关键点识别
+  // 求一个“标准坐标 ↔ 实际画布坐标”的仿射变换，下面所有位移公式仍写在标准坐标里，
+  // 顶点着色器里先反算到标准坐标，再把位移正算回实际坐标。
+  const CANON = { EL: [228, 305], ER: [343, 306], M: [300, 469], MW: 63 };
+  const T0 = { inv0: [1, 0, 0], inv1: [0, 1, 0], fwd0: [1, 0], fwd1: [0, 1], mouW: 1 };
+  let fit = T0;
+  let uvS = [1, 1], uvO = [0, 0];
+
   const NX = 92, NY = 112;
 
   const VS = [
     'precision mediump float;',
     'attribute vec2 aPos;',
     'uniform float uOpen; uniform float uWide; uniform float uSmile; uniform float uBrow; uniform float uBlink;',
-    'varying vec2 vUv;',
+    'uniform vec3 uInv0; uniform vec3 uInv1;',
+    'uniform vec2 uFwd0; uniform vec2 uFwd1;',
+    'uniform vec2 uUvS; uniform vec2 uUvO;',
+    'varying vec2 vUv; varying vec2 vTex;',
     'float G(vec2 p, vec2 c, vec2 r){ vec2 d=(p-c)/r; return exp(-dot(d,d)); }',
     'void main(){',
     '  vUv = aPos;',
-    '  vec2 p = aPos * vec2(600.0, 750.0);',
+    '  vTex = aPos * uUvS + uUvO;',
+    '  vec2 pa = aPos * vec2(600.0, 750.0);',
+    '  vec2 p = vec2(dot(uInv0, vec3(pa, 1.0)), dot(uInv1, vec3(pa, 1.0)));',
     '  vec2 d = vec2(0.0);',
     // 下颌带动：嘴巴以下、下巴一带随开口向下，脖子以下衰减
     '  float mx = smoothstep(136.0, 176.0, p.x) * (1.0 - smoothstep(440.0, 480.0, p.x));',
@@ -3439,22 +3452,26 @@ const LIVE = (() => {
     '  d.y -= uBrow * (G(p, vec2(216.0, 276.0), vec2(46.0, 17.0)) + G(p, vec2(358.0, 272.0), vec2(46.0, 17.0))) * 4.6;',
     // 眨眼：上眼睑皮肤向下覆盖
     '  d.y += uBlink * (G(p, vec2(228.0, 305.0), vec2(32.0, 18.0)) + G(p, vec2(343.0, 306.0), vec2(32.0, 18.0))) * 18.0;',
-    '  vec2 q = p + d;',
+    '  vec2 da = vec2(uFwd0.x * d.x + uFwd0.y * d.y, uFwd1.x * d.x + uFwd1.y * d.y);',
+    '  vec2 q = pa + da;',
     '  gl_Position = vec4(q.x / 600.0 * 2.0 - 1.0, 1.0 - q.y / 750.0 * 2.0, 0.0, 1.0);',
     '}'
   ].join('\n');
 
   const FS = [
     'precision mediump float;',
-    'varying vec2 vUv;',
+    'varying vec2 vUv; varying vec2 vTex;',
     'uniform sampler2D uTex;',
-    'uniform float uOpen;',
+    'uniform float uOpen; uniform float uMouW;',
+    'uniform vec3 uInv0; uniform vec3 uInv1;',
     'void main(){',
-    '  vec2 p = vUv * vec2(600.0, 750.0);',
-    '  vec3 col = texture2D(uTex, vUv).rgb;',
+    '  vec2 pa = vUv * vec2(600.0, 750.0);',
+    '  vec2 p = vec2(dot(uInv0, vec3(pa, 1.0)), dot(uInv1, vec3(pa, 1.0)));',
+    '  vec3 col = texture2D(uTex, vTex).rgb;',
     '  float op = clamp(uOpen * 1.15, 0.0, 1.0);',
     '  float k = smoothstep(0.03, 0.30, op);',
-    '  vec2 q = vec2((p.x - 300.0) / 63.0, (p.y - 469.0) / 11.5);',
+    '  float mw = max(20.0, 63.0 * uMouW);',
+    '  vec2 q = vec2((p.x - 300.0) / mw, (p.y - 469.0) / 11.5);',
     '  float r = length(q);',
     '  float band = smoothstep(1.06, 0.60, r);',
     '  float m = band * k;',
@@ -3464,12 +3481,13 @@ const LIVE = (() => {
     '  vec3 cav = mix(vec3(0.09, 0.028, 0.026), vec3(0.30, 0.095, 0.085), smoothstep(0.18, 0.55, t));',
     '  cav = mix(cav, vec3(0.13, 0.04, 0.04), smoothstep(0.55, 1.0, t));',
     '  // 上排牙齿：只露上半弧，两端收窄，带一点牙缝阴影',
-    '  float u = clamp(ax / 54.0, 0.0, 1.0);',
+    '  float u = clamp(ax / (mw * 0.86), 0.0, 1.0);',
     '  float tTop = 0.15 + 0.10 * u * u;',
     '  float tBot = 0.50 - 0.20 * u * u;',
     '  float teethMask = smoothstep(tTop - 0.07, tTop + 0.07, t) * (1.0 - smoothstep(tBot - 0.07, tBot + 0.07, t));',
     '  teethMask *= smoothstep(1.0, 0.72, u);',
-    '  float gap = 0.91 + 0.09 * cos((p.x - 300.0) * 0.78) * cos((p.x - 300.0) * 0.21 + 0.6);',
+    '  float tx = (p.x - 300.0) / max(0.4, uMouW);',
+    '  float gap = 0.91 + 0.09 * cos(tx * 0.78) * cos(tx * 0.21 + 0.6);',
     '  float shade = mix(0.78, 1.0, smoothstep(0.16, 0.44, t));',
     '  vec3 teethCol = vec3(0.955, 0.915, 0.85) * gap * shade;',
     '  vec3 inner = mix(cav, teethCol, teethMask * 0.95);',
@@ -3496,7 +3514,7 @@ const LIVE = (() => {
       gl.linkProgram(prog);
       if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) || 'link');
       gl.useProgram(prog);
-      ['uOpen','uWide','uSmile','uBrow','uBlink','uTex'].forEach(n => { uni[n] = gl.getUniformLocation(prog, n); });
+      ['uOpen','uWide','uSmile','uBrow','uBlink','uTex','uInv0','uInv1','uFwd0','uFwd1','uUvS','uUvO','uMouW'].forEach(n => { uni[n] = gl.getUniformLocation(prog, n); });
 
       // 网格
       const cols = NX + 1, rows = NY + 1;
@@ -3528,21 +3546,33 @@ const LIVE = (() => {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      const img = new Image();
-      img.onload = () => {
-        try{
-          gl.bindTexture(gl.TEXTURE_2D, tex);
-          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-          gl.uniform1i(uni.uTex, 0);
-          ready = true;
-          draw(0);
-          if (enabled && box) box.classList.add('live');
-        }catch(e){ failed = true; if (box) box.classList.remove('live'); }
-      };
-      img.onerror = () => { failed = true; if (box) box.classList.remove('live'); };
-      img.src = AVATAR;
     }catch(e){ failed = true; if (box) box.classList.remove('live'); }
+  }
+
+  // 贴图：画布固定 600×750，图片按 CSS 的 object-fit:cover / object-position:50% 8% 铺满
+  let curSrc = '';
+  function setTexture(src, cb){
+    if (!gl){ cb && cb(false); return; }
+    if (curSrc === src && ready){ cb && cb(true); return; }
+    const img = new Image();
+    img.onload = () => {
+      try{
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        gl.uniform1i(uni.uTex, 0);
+        curSrc = src; ready = true;
+        const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+        const cs = Math.max(W / iw, H / ih), dw = iw * cs, dh = ih * cs;
+        const ox = (W - dw) * 0.5, oy = (H - dh) * 0.08;
+        uvS = [W / dw, H / dh]; uvO = [-ox / dw, -oy / dh];
+        draw(0);
+        if (enabled && box) box.classList.add('live');
+        cb && cb(true);
+      }catch(e){ failed = true; if (box) box.classList.remove('live'); cb && cb(false); }
+    };
+    img.onerror = () => { failed = true; if (box) box.classList.remove('live'); cb && cb(false); };
+    img.src = src;
   }
 
   function draw(now){
@@ -3555,6 +3585,13 @@ const LIVE = (() => {
     gl.uniform1f(uni.uSmile, Math.max(0, Math.min(1, st.smile)));
     gl.uniform1f(uni.uBrow, Math.max(0, Math.min(1, st.brow)));
     gl.uniform1f(uni.uBlink, Math.max(0, Math.min(1, st.blink)));
+    gl.uniform3f(uni.uInv0, fit.inv0[0], fit.inv0[1], fit.inv0[2]);
+    gl.uniform3f(uni.uInv1, fit.inv1[0], fit.inv1[1], fit.inv1[2]);
+    gl.uniform2f(uni.uFwd0, fit.fwd0[0], fit.fwd0[1]);
+    gl.uniform2f(uni.uFwd1, fit.fwd1[0], fit.fwd1[1]);
+    gl.uniform2f(uni.uUvS, uvS[0], uvS[1]);
+    gl.uniform2f(uni.uUvO, uvO[0], uvO[1]);
+    gl.uniform1f(uni.uMouW, fit.mouW != null ? fit.mouW : 1);
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
     gl.drawElements(gl.TRIANGLES, NX * NY * 6, gl.UNSIGNED_SHORT, 0);
@@ -3680,10 +3717,213 @@ const LIVE = (() => {
     raf = requestAnimationFrame(tick);
   }
 
-  function setEnabled(on){
-    enabled = !!on;
-    if (enabled){ boot(); box && box.classList.toggle('live', !!(ready && !failed)); start(); }
-    else if (box) box.classList.remove('live');
+  /* =========================================================
+     换头像后的五官定位（CDN 在线加载 MediaPipe FaceLandmarker）
+     ========================================================= */
+  const TV_VER = '0.10.21';
+  const LIB_URLS = [
+    'https://gcore.jsdelivr.net/npm/@mediapipe/tasks-vision@' + TV_VER + '/vision_bundle.mjs',
+    'https://fastly.jsdelivr.net/npm/@mediapipe/tasks-vision@' + TV_VER + '/vision_bundle.mjs',
+    'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@' + TV_VER + '/vision_bundle.mjs'
+  ];
+  const REPO = 'chenzhippp/an-ai-app-to-chat-with-deceased-loved-ones@main';
+  const MODEL_URLS = [
+    'https://gcore.jsdelivr.net/gh/' + REPO + '/models/face_landmarker.task',
+    'https://fastly.jsdelivr.net/gh/' + REPO + '/models/face_landmarker.task',
+    'https://cdn.jsdelivr.net/gh/' + REPO + '/models/face_landmarker.task',
+    'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task'
+  ];
+  let detPromise = null;
+  const geoCache = new Map(), geoPending = new Map();
+  let lastToast = 0, refreshSeq = 0;
+
+  // 逐个源尝试，每个源限时，先成功的算
+  function trySeq(list, fn, ms){
+    let i = 0;
+    return new Promise((resolve, reject) => {
+      const step = (err) => {
+        if (i >= list.length) return reject(err || new Error('all failed'));
+        const it = list[i++];
+        let done = false;
+        const timer = setTimeout(() => { if (!done){ done = true; step(new Error('timeout ' + it)); } }, ms);
+        Promise.resolve().then(() => fn(it)).then(v => {
+          if (!done){ done = true; clearTimeout(timer); resolve(v); }
+        }, e => {
+          if (!done){ done = true; clearTimeout(timer); step(e); }
+        });
+      };
+      step(null);
+    });
+  }
+
+  function getDetector(){
+    if (detPromise) return detPromise;
+    detPromise = (async () => {
+      const pick = await trySeq(LIB_URLS, async url => {
+        const m = await import(/* webpackIgnore: true */ url);
+        if (!m || !m.FaceLandmarker || !m.FilesetResolver) throw new Error('bad lib');
+        return { m, url };
+      }, 8000);
+      const base = pick.url.replace(/vision_bundle\.mjs$/, 'wasm');
+      const fileset = await pick.m.FilesetResolver.forVisionTasks(base);
+      const lm = await trySeq(MODEL_URLS, async u => {
+        const r = await fetch(u);
+        if (!r.ok) throw new Error('model http ' + r.status);
+        const buf = new Uint8Array(await r.arrayBuffer());
+        let lastE = null;
+        for (const delegate of ['GPU', 'CPU']){
+          try{
+            return await pick.m.FaceLandmarker.createFromOptions(fileset, {
+              baseOptions: { modelAssetBuffer: buf, delegate: delegate },
+              runningMode: 'IMAGE', numFaces: 1
+            });
+          }catch(e){ lastE = e; }
+        }
+        throw lastE || new Error('model init');
+      }, 15000);
+      return lm;
+    })();
+    detPromise.catch(() => { detPromise = null; });
+    return detPromise;
+  }
+
+  function loadImg(src){
+    return new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = () => rej(new Error('img'));
+      im.src = src;
+    });
+  }
+
+  // 用“双眼中心 + 嘴中心”三点把标准坐标对齐到这张照片上的人脸
+  function fitFrom(img, f){
+    const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+    const cs = Math.max(W / iw, H / ih), dw = iw * cs, dh = ih * cs;
+    const ox = (W - dw) * 0.5, oy = (H - dh) * 0.08;
+    const at = i => [ox + f[i].x * dw, oy + f[i].y * dh];
+    const mean = idx => {
+      let x = 0, y = 0;
+      for (const i of idx){ const q = at(i); x += q[0]; y += q[1]; }
+      return [x / idx.length, y / idx.length];
+    };
+    const eL = mean([33, 133, 159, 145]);   // 画面左侧那只眼
+    const eR = mean([362, 263, 386, 374]); // 画面右侧那只眼
+    const mp = mean([13, 14]);              // 上下内唇之间 = 嘴中心
+    const eyeD = Math.hypot(eR[0] - eL[0], eR[1] - eL[1]);
+    const eyeMid = [(eL[0] + eR[0]) / 2, (eL[1] + eR[1]) / 2];
+    if (!(eyeD > 22 && eyeD < 340)) return null;
+    if (!(mp[1] - eyeMid[1] > eyeD * 0.25 && mp[1] - eyeMid[1] < eyeD * 1.5)) return null;
+    if (Math.abs(mp[0] - eyeMid[0]) > eyeD * 0.9) return null;
+
+    // 标准 → 实际 的仿射：F * [u v] = [u' v']，u=右眼-左眼，v=嘴-左眼
+    const u = [CANON.ER[0] - CANON.EL[0], CANON.ER[1] - CANON.EL[1]];
+    const v = [CANON.M[0] - CANON.EL[0], CANON.M[1] - CANON.EL[1]];
+    const det = u[0] * v[1] - u[1] * v[0];
+    const U = [eR[0] - eL[0], eR[1] - eL[1]];
+    const V = [mp[0] - eL[0], mp[1] - eL[1]];
+    const a = (U[0] * v[1] - V[0] * u[1]) / det, b = (-U[0] * v[0] + V[0] * u[0]) / det;
+    const c = (U[1] * v[1] - V[1] * u[1]) / det, d = (-U[1] * v[0] + V[1] * u[0]) / det;
+    const tx = eL[0] - (a * CANON.EL[0] + b * CANON.EL[1]);
+    const ty = eL[1] - (c * CANON.EL[0] + d * CANON.EL[1]);
+    const detF = a * d - b * c;
+    if (!isFinite(detF) || Math.abs(detF) < 0.02) return null;
+    const ia = d / detF, ib = -b / detF, ic = -c / detF, id = a / detF;
+    const itx = -(ia * tx + ib * ty), ity = -(ic * tx + id * ty);
+
+    // 嘴的横向宽度按实际嘴唇宽度微调
+    let mouW = 1;
+    if (f.length > 291){
+      const c1 = at(61), c2 = at(291);
+      const halfW = Math.abs(c2[0] - c1[0]) / 2;
+      const kx = Math.hypot(a, b);
+      if (halfW > 4 && kx > 0.05) mouW = Math.max(0.72, Math.min(1.28, halfW / (CANON.MW * kx)));
+    }
+    return {
+      inv0: [ia, ib, itx], inv1: [ic, id, ity],
+      fwd0: [a, b], fwd1: [c, d],
+      mouW: Math.round(mouW * 1000) / 1000
+    };
+  }
+
+  function sigOf(src){ return src.length + ':' + src.slice(0, 24) + ':' + src.slice(-28); }
+
+  async function detectGeo(src){
+    const lm = await getDetector();
+    const img = await loadImg(src);
+    let res = null;
+    try{ res = lm.detect(img); }
+    catch(e){ try{ console.warn('[LIVE] detect error: ' + (e && (e.message || e))); }catch(_){} throw e; }
+    const f = res && res.faceLandmarks && res.faceLandmarks[0];
+    if (!f || f.length < 468) return null;
+    return fitFrom(img, f);
+  }
+
+  function toastOnce(msg){
+    const now = Date.now();
+    if (now - lastToast < 5000) return;
+    lastToast = now;
+    try{ if (typeof toast === 'function') toast(msg); }catch(e){}
+  }
+
+  function turnOn(src, geo){
+    activeSrc = src;
+    fit = geo || T0;
+    enabled = true;
+    boot();
+    if (failed){ if (box) box.classList.remove('live'); return; }
+    setTexture(src, ok => { if (ok && enabled && box) box.classList.add('live'); });
+    start();
+  }
+
+  function turnOff(){
+    refreshSeq++;
+    enabled = false;
+    if (box) box.classList.remove('live');
+  }
+
+  let activeSrc = '';
+
+  function refresh(){
+    const src = S.avatarBg || S.avatar || '';
+    const token = ++refreshSeq;
+    if (!src){ turnOn(AVATAR, T0); return; }
+
+    const sig = sigOf(src);
+    let saved = null;
+    try{
+      if (S.avatarGeo && S.avatarGeo.sig === sig) saved = S.avatarGeo;
+      else if (geoCache.has(sig)) saved = geoCache.get(sig);
+    }catch(e){}
+    if (saved){
+      if (saved.t) turnOn(src, saved.t);
+      else { refreshSeq++; enabled = false; if (box) box.classList.remove('live'); }
+      return;
+    }
+
+    // 没有缓存：先继续显示静态头像，联网识别五官后再开启动态
+    enabled = false;
+    if (box) box.classList.remove('live');
+    let pr = geoPending.get(sig);
+    if (!pr){
+      pr = detectGeo(src).then(t => {
+        const geo = { sig: sig, t: t || null };
+        geoCache.set(sig, geo);
+        try{ S.avatarGeo = geo; if (typeof saveAvatar === 'function') saveAvatar(); }catch(e){}
+        return geo;
+      });
+      geoPending.set(sig, pr);
+      pr.catch(() => geoPending.delete(sig));
+    }
+    pr.then(geo => {
+      if (token !== refreshSeq) return;
+      if (geo.t) turnOn(src, geo.t);
+      else toastOnce('这张照片没认出正脸，先用静态头像。想让它动起来，换一张正脸、五官清楚的近照试试');
+    }, err => {
+      if (token !== refreshSeq) return;
+      try{ console.warn('[LIVE] geo failed: ' + (err && (err.stack || err.message || err))); }catch(_){}
+      toastOnce('在线加载数字人组件失败，先用静态头像；网络好一点时重新换一次头像即可重试');
+    });
   }
 
   // 鼠标 / 触摸轻微跟随，让头像有“看着你”的感觉
@@ -3697,12 +3937,12 @@ const LIVE = (() => {
   }catch(e){}
 
   return {
-    setEnabled,
-    refresh(){ setEnabled(!(S.avatar || S.avatarBg)); },
-    debug(o){ dbg = o || null; }
+    setEnabled(on){ if (on) refresh(); else turnOff(); },
+    refresh,
+    debug(o){ dbg = o || null; },
+    info(){ return { enabled: enabled, ready: ready, failed: failed, fit: fit, uvS: uvS, uvO: uvO, box: box ? box.className : '', src: curSrc ? curSrc.slice(0, 30) : '' }; }
   };
 })();
-
 function refreshLivePortrait(){
   try{ if (typeof LIVE !== 'undefined' && LIVE) LIVE.refresh(); }catch(e){}
 }
